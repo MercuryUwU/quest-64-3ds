@@ -1,0 +1,25 @@
+Quest 64 for 3DS v0.3 (French Vanilla options). Base: the 1.0/v0.4 tree (see below) + save-state SD fix + French Vanilla.
+
+Quest64-Recomp (github Rainchus/Quest64-Recomp ea94271) + platform/3ds from here.
+lib/N64ModernRuntime -> upstream N64Recomp/N64ModernRuntime cdf5abb, lib/rt64-3ds -> oneup03/rt64-3ds 7cfc856
+(+ git submodule update --init --recursive), `git apply rt64-3ds-quest64-v0.4.diff` in lib/rt64-3ds,
+then lib/rt64-3ds/nmr-patches/apply.sh lib/N64ModernRuntime, then `git am nmr/*.patch` there
+(0001/0002 save states, 0050 states written safely to SD, 0051 ROM read hook).
+Also `git submodule update --init Quest64Syms lib/sf64decomp lib/rt64`.
+Host: build N64Recomp + RSPRecomp from lib/N64ModernRuntime/N64Recomp; g++ lib/rt64/src/tools/file_to_c/file_to_c.cpp.
+
+French Vanilla (MERROW by Hangedman, MIT, github hangedmandesign/merrow; french-vanilla/Merrow-LICENSE.txt):
+ 1. python3 french-vanilla/gen_fv.py <merrow>/Merrow/Merrow/DataStore.cs fv.json   (fv.json is included)
+ 2. python3 french-vanilla/fv_prepare.py Quest64Syms/dump.toml fv.json quest64.us.z64 <out>
+    -> <out>/quest64.fv-code.z64 (ROM with FV code changes only), fv_hooks.toml, fv_funcs.txt,
+       fv_data.inc (copy to platform/3ds/)
+ 3. Copy us.rev0.toml to fv.rev0.toml with rom_file_path = quest64.fv-code.z64 and
+    output_func_path = RecompiledFuncsFV; run N64Recomp fv.rev0.toml.
+ 4. python3 french-vanilla/extract_fv.py RecompiledFuncsFV <out>/fv_funcs.txt fv_funcs.c
+ 5. Append fv_hooks.toml to us.rev0.toml, run N64Recomp us.rev0.toml (USA ROM as quest64.us.z64),
+    then copy fv_funcs.c into RecompiledFuncs/.
+Then as before: RSPRecomp aspMain.toml; make -C patches CC=clang LD=ld.lld; N64Recomp patches.toml;
+file_to_c patches/patches.bin mm_patches_bin RecompiledPatches/patches_bin.c RecompiledPatches/patches_bin.h
+3DS: cmake -S platform/3ds -B build-3ds -G Ninja -DCMAKE_TOOLCHAIN_FILE=<abs>/lib/rt64-3ds/cmake/devkitARM-3ds.cmake
+ (+ -DPICASSO_EXE -DBIN2S_EXE -DSMDHTOOL_EXE -DTDSXTOOL_EXE -DBANNERTOOL_EXE -DMAKEROM_EXE); cmake --build build-3ds
+No ROM is included anywhere.

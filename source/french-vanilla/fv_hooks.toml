@@ -1,0 +1,35 @@
+
+[[patches.hook]]
+func = "func_80002F60"
+text = "{ extern int q64_fv_on(int); extern void func_80002F60_fv(uint8_t*, recomp_context*); if (q64_fv_on(5)) { func_80002F60_fv(rdram, ctx); return; } }"
+before_vram = 0x80002F60
+
+[[patches.hook]]
+func = "func_80004448"
+text = "{ extern int q64_fv_on(int); extern void func_80004448_fv(uint8_t*, recomp_context*); if (q64_fv_on(9)) { func_80004448_fv(rdram, ctx); return; } }"
+before_vram = 0x80004448
+
+[[patches.hook]]
+func = "func_8000BB68"
+text = "{ extern int q64_fv_on(int); extern void func_8000BB68_fv(uint8_t*, recomp_context*); if (q64_fv_on(15)) { func_8000BB68_fv(rdram, ctx); return; } }"
+before_vram = 0x8000BB68
+
+[[patches.hook]]
+func = "func_8001C5F4"
+text = "{ extern int q64_fv_on(int); extern void func_8001C5F4_fv(uint8_t*, recomp_context*); if (q64_fv_on(2)) { func_8001C5F4_fv(rdram, ctx); return; } }"
+before_vram = 0x8001C5F4
+
+[[patches.hook]]
+func = "func_8001E25C"
+text = "{ extern int q64_fv_on(int); extern void func_8001E25C_fv(uint8_t*, recomp_context*); if (q64_fv_on(1)) { func_8001E25C_fv(rdram, ctx); return; } }"
+before_vram = 0x8001E25C
+
+[[patches.hook]]
+func = "func_800222B4"
+text = "{ extern int q64_fv_on(int); extern void func_800222B4_fv(uint8_t*, recomp_context*); if (q64_fv_on(7)) { func_800222B4_fv(rdram, ctx); return; } }"
+before_vram = 0x800222B4
+
+[[patches.hook]]
+func = "func_80029448"
+text = "{ extern int q64_fv_on(int); extern void func_80029448_fv(uint8_t*, recomp_context*); if (q64_fv_on(14)) { func_80029448_fv(rdram, ctx); return; } }"
+before_vram = 0x80029448

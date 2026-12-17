@@ -1,0 +1,353 @@
+From 43c330ce2b30a09d90586c9e70c63bfd228fbc20 Mon Sep 17 00:00:00 2001
+From: Claude <claude@localhost>
+Date: Tue, 15 Dec 2026 16:10:28 +0000
+Subject: [PATCH] Save states: write each state through its own SD archive,
+ flushed and closed before Saved
+
+A state saved and then followed by a POWER-button power-off was missing
+after the next boot (a HOME quit kept it). The state file now goes
+through a separate SD archive: writes with FS_WRITE_FLUSH, FSFILE_Flush,
+close, rename, and the archive closed, before the save reports Saved.
+A load also takes a complete .part file when the slot file is missing.
+---
+ N64Recomp                                     |   2 +-
+ ultramodern/CMakeLists.txt                    |   1 +
+ .../include/ultramodern/savestate_fs.hpp      |   9 +
+ ultramodern/src/savestate.cpp                 |  57 +++---
+ ultramodern/src/savestate_fs.cpp              | 177 ++++++++++++++++++
+ 5 files changed, 209 insertions(+), 37 deletions(-)
+ create mode 100644 ultramodern/include/ultramodern/savestate_fs.hpp
+ create mode 100644 ultramodern/src/savestate_fs.cpp
+
+diff --git a/N64Recomp b/N64Recomp
+index 81213c1..98e0af0 160000
+--- a/N64Recomp
++++ b/N64Recomp
+@@ -1 +1 @@
+-Subproject commit 81213c1831fab2521a6a5459c67b63437d67e253
++Subproject commit 98e0af0b3abbea987c01adce67a9409baf5ce912
+diff --git a/ultramodern/CMakeLists.txt b/ultramodern/CMakeLists.txt
+index f5b4262..4a68be1 100644
+--- a/ultramodern/CMakeLists.txt
++++ b/ultramodern/CMakeLists.txt
+@@ -17,6 +17,7 @@ add_library(ultramodern STATIC
+     "${CMAKE_CURRENT_SOURCE_DIR}/src/renderer_context.cpp"
+     "${CMAKE_CURRENT_SOURCE_DIR}/src/rsp.cpp"
+     "${CMAKE_CURRENT_SOURCE_DIR}/src/savestate.cpp"
++    "${CMAKE_CURRENT_SOURCE_DIR}/src/savestate_fs.cpp"
+     "${CMAKE_CURRENT_SOURCE_DIR}/src/scheduling.cpp"
+     "${CMAKE_CURRENT_SOURCE_DIR}/src/task_win32.cpp"
+     "${CMAKE_CURRENT_SOURCE_DIR}/src/threadqueue.cpp"
+diff --git a/ultramodern/include/ultramodern/savestate_fs.hpp b/ultramodern/include/ultramodern/savestate_fs.hpp
+new file mode 100644
+index 0000000..750aee7
+--- /dev/null
++++ b/ultramodern/include/ultramodern/savestate_fs.hpp
+@@ -0,0 +1,9 @@
++#pragma once
++#include <cstddef>
++#include <string>
++
++// Save states: one state file at a time, written to <part> and, on commit,
++// flushed to the card and renamed to <final_path> (savestate_fs.cpp).
++bool ultramodern_ss_file_begin(const std::string& dir, const std::string& part);
++bool ultramodern_ss_file_write(const void* p, size_t n);
++bool ultramodern_ss_file_commit(bool ok, const std::string& final_path);
+diff --git a/ultramodern/src/savestate.cpp b/ultramodern/src/savestate.cpp
+index 1b05514..7049dcf 100644
+--- a/ultramodern/src/savestate.cpp
++++ b/ultramodern/src/savestate.cpp
+@@ -13,6 +13,7 @@
+ 
+ #include "ultramodern/ultramodern.hpp"
+ #include "ultramodern/savestate.hpp"
++#include "ultramodern/savestate_fs.hpp"
+ 
+ // events.cpp, timer.cpp, mesgqueue.cpp
+ bool ultramodern_rsp_idle();
+@@ -249,15 +250,6 @@ std::string slot_path(int slot, bool part) {
+     return g_dir + name;
+ }
+ 
+-void make_dirs(const std::string& path) {
+-    for (size_t i = 1; i <= path.size(); i++) {
+-        if (i == path.size() || path[i] == '/') {
+-            std::string sub = path.substr(0, i);
+-            if (!sub.empty() && sub.back() != ':') mkdir(sub.c_str(), 0777);
+-        }
+-    }
+-}
+-
+ #ifdef UM_SAVESTATES
+ inline uint8_t* stack_top(int slot) { return g_pool[slot].stack + kStackSize; }
+ inline uint8_t* stack_base(int slot) { return g_pool[slot].stack; }
+@@ -324,7 +316,6 @@ void stack_range(int slot, uint32_t sp, uint32_t* lo, uint32_t* hi) {
+     *hi = top;
+ }
+ 
+-bool write_all(FILE* f, const void* p, size_t n) { return n == 0 || fwrite(p, 1, n, f) == n; }
+ bool read_all(FILE* f, void* p, size_t n) { return n == 0 || fread(p, 1, n, f) == n; }
+ 
+ Result do_save(UltraThreadContext* self) {
+@@ -380,38 +371,26 @@ Result do_save(UltraThreadContext* self) {
+     h.page_count = used_pages;
+     h.saved_at = (uint64_t)time(nullptr);
+ 
+-    make_dirs(g_dir);
+     const std::string part = slot_path(g_service_slot, true);
+-    FILE* f = fopen(part.c_str(), "wb");
+-    if (f == nullptr) {
+-        fprintf(stderr, "savestate: cannot write %s (%s)\n", part.c_str(), strerror(errno));
+-        return Result::IoError;
+-    }
+-    static char buf[128 * 1024];
+-    setvbuf(f, buf, _IOFBF, sizeof(buf));
+-    bool ok = write_all(f, &h, sizeof(h)) && write_all(f, threads.data(), threads.size() * sizeof(ThreadRec));
++    const std::string final_path = slot_path(g_service_slot, false);
++    if (!ultramodern_ss_file_begin(g_dir, part)) return Result::IoError;
++    auto put = [](const void* p, size_t n) { return n == 0 || ultramodern_ss_file_write(p, n); };
++    bool ok = put(&h, sizeof(h)) && put(threads.data(), threads.size() * sizeof(ThreadRec));
+     for (size_t i = 0; ok && i < chunks().size(); i++) {
+         const uint32_t hdr[2] = { chunks()[i].tag, (uint32_t)data[i].size() };
+-        ok = write_all(f, hdr, sizeof(hdr)) && write_all(f, data[i].data(), data[i].size());
++        ok = put(hdr, sizeof(hdr)) && put(data[i].data(), data[i].size());
+     }
+     for (size_t t = 0; ok && t < threads.size(); t++) {
+-        ok = write_all(f, (const void*)(uintptr_t)threads[t].lo, threads[t].hi - threads[t].lo);
++        ok = put((const void*)(uintptr_t)threads[t].lo, threads[t].hi - threads[t].lo);
+     }
+-    ok = ok && write_all(f, bitmap.data(), bitmap.size());
++    ok = ok && put(bitmap.data(), bitmap.size());
+     for (size_t p = 0; ok && p < pages; p++) {
+-        if (bitmap[p / 8] & (1u << (p & 7))) ok = write_all(f, g_rdram + p * kPage, kPage);
+-    }
+-    ok = ok && write_all(f, kTrailer, 8);
+-    if (fclose(f) != 0) ok = false;
+-    if (!ok) {
+-        fprintf(stderr, "savestate: writing %s failed (%s)\n", part.c_str(), strerror(errno));
+-        remove(part.c_str());
+-        return Result::IoError;
++        if (bitmap[p / 8] & (1u << (p & 7))) ok = put(g_rdram + p * kPage, kPage);
+     }
+-    const std::string final_path = slot_path(g_service_slot, false);
+-    remove(final_path.c_str());
+-    if (rename(part.c_str(), final_path.c_str()) != 0) {
+-        fprintf(stderr, "savestate: rename to %s failed (%s)\n", final_path.c_str(), strerror(errno));
++    ok = ok && put(kTrailer, 8);
++    // Flushed, closed and renamed into place, on the card for good.
++    if (!ultramodern_ss_file_commit(ok, final_path)) {
++        fprintf(stderr, "savestate: writing %s failed\n", final_path.c_str());
+         return Result::IoError;
+     }
+     fprintf(stderr, "savestate: saved slot %d: %u threads, %u of %u RDRAM pages\n", g_service_slot,
+@@ -420,8 +399,14 @@ Result do_save(UltraThreadContext* self) {
+ }
+ 
+ Result do_load(UltraThreadContext* self) {
+-    const std::string path = slot_path(g_service_slot, false);
++    std::string path = slot_path(g_service_slot, false);
+     FILE* f = fopen(path.c_str(), "rb");
++    if (f == nullptr) {
++        // Power lost between removing the old state and the rename: the
++        // new one is still complete under its .part name (checked below).
++        path = slot_path(g_service_slot, true);
++        f = fopen(path.c_str(), "rb");
++    }
+     if (f == nullptr) return Result::Empty;
+     static char buf[128 * 1024];
+     setvbuf(f, buf, _IOFBF, sizeof(buf));
+@@ -603,7 +588,7 @@ bool pending() { return g_req_op.load() != 0; }
+ bool slot_used(int slot) {
+     if (g_dir.empty()) return false;
+     struct stat st;
+-    return stat(slot_path(slot, false).c_str(), &st) == 0;
++    return stat(slot_path(slot, false).c_str(), &st) == 0 || stat(slot_path(slot, true).c_str(), &st) == 0;
+ }
+ 
+ const char* result_text(Result r) {
+diff --git a/ultramodern/src/savestate_fs.cpp b/ultramodern/src/savestate_fs.cpp
+new file mode 100644
+index 0000000..cda7bbc
+--- /dev/null
++++ b/ultramodern/src/savestate_fs.cpp
+@@ -0,0 +1,177 @@
++// Save states: writing a state file so that it is on the SD card for good
++// the moment the save says "Saved".
++//
++// On the 3DS a file written through newlib (libctru's sdmc: device) shares
++// the one SD archive handle that the process keeps open until it exits. A
++// state saved and then followed by a POWER-button power-off (the system
++// ends the process without its normal exit, so that archive is never
++// closed) came back missing on the next boot, while a HOME quit (which
++// closes it) kept it. So a state is written through an archive of its own:
++// every write flushed, the file flushed and closed, renamed into place, and
++// that archive closed, before the save reports success.
++#include <cerrno>
++#include <cstdio>
++#include <cstring>
++#include <string>
++#include <sys/stat.h>
++#include <unistd.h>
++
++#include "ultramodern/savestate_fs.hpp"
++
++#ifdef __3DS__
++#include <3ds.h>
++
++namespace {
++// "sdmc:/3ds/x/states/slot1.state" -> "/3ds/x/states/slot1.state"
++std::string fs_path(const std::string& p) {
++    const size_t colon = p.find(':');
++    std::string out = colon == std::string::npos ? p : p.substr(colon + 1);
++    if (out.empty() || out[0] != '/') out.insert(out.begin(), '/');
++    return out;
++}
++
++struct Writer3ds {
++    FS_Archive arch = 0;
++    Handle file = 0;
++    u64 offset = 0;
++    size_t used = 0;
++    bool ok = true;
++    std::string part;
++    alignas(32) uint8_t buf[128 * 1024];
++};
++Writer3ds g_writer;
++
++bool flush_buf(Writer3ds& w) {
++    if (!w.ok) return false;
++    if (w.used == 0) return true;
++    u32 written = 0;
++    const Result rc = FSFILE_Write(w.file, &written, w.offset, w.buf, (u32)w.used, FS_WRITE_FLUSH);
++    if (R_FAILED(rc) || written != w.used) {
++        fprintf(stderr, "savestate: FSFILE_Write failed (%08lx)\n", (unsigned long)rc);
++        w.ok = false;
++        return false;
++    }
++    w.offset += w.used;
++    w.used = 0;
++    return true;
++}
++}
++
++bool ultramodern_ss_file_begin(const std::string& dir, const std::string& part) {
++    Writer3ds& w = g_writer;
++    w.arch = 0; w.file = 0; w.offset = 0; w.used = 0; w.ok = true;
++    w.part = fs_path(part);
++    Result rc = FSUSER_OpenArchive(&w.arch, ARCHIVE_SDMC, fsMakePath(PATH_EMPTY, ""));
++    if (R_FAILED(rc)) {
++        fprintf(stderr, "savestate: cannot open the SD archive (%08lx)\n", (unsigned long)rc);
++        w.arch = 0;
++        return false;
++    }
++    // Every folder of the path, through this archive (already there: ignored).
++    const std::string d = fs_path(dir);
++    for (size_t i = 1; i <= d.size(); i++) {
++        if (i == d.size() || d[i] == '/') {
++            FSUSER_CreateDirectory(w.arch, fsMakePath(PATH_ASCII, d.substr(0, i).c_str()), 0);
++        }
++    }
++    FSUSER_DeleteFile(w.arch, fsMakePath(PATH_ASCII, w.part.c_str()));
++    rc = FSUSER_OpenFile(&w.file, w.arch, fsMakePath(PATH_ASCII, w.part.c_str()), FS_OPEN_WRITE | FS_OPEN_CREATE, 0);
++    if (R_FAILED(rc)) {
++        fprintf(stderr, "savestate: cannot create %s (%08lx)\n", w.part.c_str(), (unsigned long)rc);
++        FSUSER_CloseArchive(w.arch);
++        w.arch = 0;
++        return false;
++    }
++    FSFILE_SetSize(w.file, 0);
++    return true;
++}
++
++bool ultramodern_ss_file_write(const void* p, size_t n) {
++    Writer3ds& w = g_writer;
++    const uint8_t* src = static_cast<const uint8_t*>(p);
++    while (n != 0 && w.ok) {
++        const size_t take = n < sizeof(w.buf) - w.used ? n : sizeof(w.buf) - w.used;
++        memcpy(w.buf + w.used, src, take);
++        w.used += take; src += take; n -= take;
++        if (w.used == sizeof(w.buf)) flush_buf(w);
++    }
++    return w.ok;
++}
++
++bool ultramodern_ss_file_commit(bool ok, const std::string& final_path) {
++    Writer3ds& w = g_writer;
++    ok = ok && flush_buf(w);
++    if (ok) {
++        const Result rc = FSFILE_Flush(w.file);
++        if (R_FAILED(rc)) { fprintf(stderr, "savestate: FSFILE_Flush failed (%08lx)\n", (unsigned long)rc); ok = false; }
++    }
++    if (R_FAILED(FSFILE_Close(w.file))) ok = false;
++    w.file = 0;
++    const FS_Path part_path = fsMakePath(PATH_ASCII, w.part.c_str());
++    if (ok) {
++        const std::string fin = fs_path(final_path);
++        const FS_Path final_fs = fsMakePath(PATH_ASCII, fin.c_str());
++        FSUSER_DeleteFile(w.arch, final_fs);
++        const Result rc = FSUSER_RenameFile(w.arch, part_path, w.arch, final_fs);
++        if (R_FAILED(rc)) {
++            fprintf(stderr, "savestate: rename to %s failed (%08lx)\n", fin.c_str(), (unsigned long)rc);
++            ok = false;
++        }
++    } else {
++        FSUSER_DeleteFile(w.arch, part_path);
++    }
++    // Closing the archive puts the new folder entries on the card.
++    if (R_FAILED(FSUSER_CloseArchive(w.arch))) ok = false;
++    w.arch = 0;
++    return ok;
++}
++
++#else
++
++namespace {
++FILE* g_file = nullptr;
++std::string g_part;
++char g_buf[128 * 1024];
++}
++
++bool ultramodern_ss_file_begin(const std::string& dir, const std::string& part) {
++    for (size_t i = 1; i <= dir.size(); i++) {
++        if (i == dir.size() || dir[i] == '/') {
++            std::string sub = dir.substr(0, i);
++            if (!sub.empty() && sub.back() != ':') mkdir(sub.c_str(), 0777);
++        }
++    }
++    g_part = part;
++    g_file = fopen(part.c_str(), "wb");
++    if (g_file == nullptr) {
++        fprintf(stderr, "savestate: cannot write %s (%s)\n", part.c_str(), strerror(errno));
++        return false;
++    }
++    setvbuf(g_file, g_buf, _IOFBF, sizeof(g_buf));
++    return true;
++}
++
++bool ultramodern_ss_file_write(const void* p, size_t n) {
++    return n == 0 || fwrite(p, 1, n, g_file) == n;
++}
++
++bool ultramodern_ss_file_commit(bool ok, const std::string& final_path) {
++    ok = ok && fflush(g_file) == 0;
++#ifndef _WIN32
++    ok = ok && fsync(fileno(g_file)) == 0;
++#endif
++    if (fclose(g_file) != 0) ok = false;
++    g_file = nullptr;
++    if (!ok) {
++        remove(g_part.c_str());
++        return false;
++    }
++    remove(final_path.c_str());
++    if (rename(g_part.c_str(), final_path.c_str()) != 0) {
++        fprintf(stderr, "savestate: rename to %s failed (%s)\n", final_path.c_str(), strerror(errno));
++        return false;
++    }
++    return true;
++}
++
++#endif
+-- 
+2.43.0
+

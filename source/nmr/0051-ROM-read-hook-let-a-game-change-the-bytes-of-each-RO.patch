@@ -1,0 +1,57 @@
+From e76dc30d0d9eda48f42a398f7357ebe483e9b651 Mon Sep 17 00:00:00 2001
+From: b <a@b>
+Date: Tue, 15 Dec 2026 21:02:08 +0000
+Subject: [PATCH] ROM read hook: let a game change the bytes of each ROM read
+ (Quest 64 French Vanilla)
+
+---
+ librecomp/include/librecomp/game.hpp | 3 +++
+ librecomp/src/pi.cpp                 | 4 ++++
+ 2 files changed, 7 insertions(+)
+
+diff --git a/librecomp/include/librecomp/game.hpp b/librecomp/include/librecomp/game.hpp
+index 0915c06..0b27955 100644
+--- a/librecomp/include/librecomp/game.hpp
++++ b/librecomp/include/librecomp/game.hpp
+@@ -94,6 +94,9 @@ namespace recomp {
+     void set_rom_contents(std::vector<uint8_t>&& new_rom);
+     std::span<const uint8_t> get_rom();
+     void do_rom_read(uint8_t* rdram, gpr ram_address, uint32_t physical_addr, size_t num_bytes);
++    // Optional: called after every ROM read into RDRAM (PI DMA and the entrypoint load), with the
++    // ROM offset read, so a game can change the bytes it reads (Quest 64's French Vanilla options).
++    extern void (*rom_read_hook)(uint8_t* rdram, gpr ram_address, uint32_t rom_offset, size_t num_bytes);
+     void do_rom_pio(uint8_t* rdram, gpr ram_address, uint32_t physical_addr);
+     // A ROM read from storage as the game needs it instead of held in memory
+     // (a host with little memory): set before start. `open` opens the stored
+diff --git a/librecomp/src/pi.cpp b/librecomp/src/pi.cpp
+index 7c8f2d2..e5e118a 100644
+--- a/librecomp/src/pi.cpp
++++ b/librecomp/src/pi.cpp
+@@ -78,6 +78,8 @@ extern "C" void osCreatePiManager_recomp(uint8_t* rdram, recomp_context* ctx) {
+     ;
+ }
+ 
++void (*recomp::rom_read_hook)(uint8_t* rdram, gpr ram_address, uint32_t rom_offset, size_t num_bytes) = nullptr;
++
+ void recomp::do_rom_read(uint8_t* rdram, gpr ram_address, uint32_t physical_addr, size_t num_bytes) {
+     // TODO use word copies when possible
+ 
+@@ -99,6 +101,7 @@ void recomp::do_rom_read(uint8_t* rdram, gpr ram_address, uint32_t physical_addr
+             }
+             done += n;
+         }
++        if (recomp::rom_read_hook) recomp::rom_read_hook(rdram, ram_address, physical_addr - recomp::rom_base, num_bytes);
+         return;
+     }
+     uint8_t* rom_addr = rom.data() + physical_addr - recomp::rom_base;
+@@ -106,6 +109,7 @@ void recomp::do_rom_read(uint8_t* rdram, gpr ram_address, uint32_t physical_addr
+         MEM_B(i, ram_address) = *rom_addr;
+         rom_addr++;
+     }
++    if (recomp::rom_read_hook) recomp::rom_read_hook(rdram, ram_address, physical_addr - recomp::rom_base, num_bytes);
+ }
+ 
+ void recomp::do_rom_pio(uint8_t* rdram, gpr ram_address, uint32_t physical_addr) {
+-- 
+2.43.0
+
