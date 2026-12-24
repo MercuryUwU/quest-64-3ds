@@ -35,12 +35,6 @@ Your 3DS needs custom firmware (Luma3DS).
 - A "5555" strip that flashed across the screen when menu pages slid in.
 - The Controller Pak is detected, so in-game saving works (`/3ds/Quest64/saves/`).
 
-## Known issues
-- The picture is 4:3 with black bars at the sides (no widescreen).
-- Save states from older versions don't load in 1.2 (use the in-game save).
-- Old 3DS / 3DS XL / 2DS: not tested, most likely too slow.
-- Tested on a New 2DS XL. Please report anything odd.
-
 ## Controls
 
 | 3DS | N64 |
