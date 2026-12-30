@@ -10,7 +10,8 @@ Donations are very much appreciated, but never required: ☕ [ko-fi.com/mercuryu
 
 ## Download
 
-- [Download 1.2 from Releases](../../releases/latest) (`.cia` for FBI and `.3dsx` for the Homebrew Launcher), or [directly from this repo](downloads/Quest64-3DS-1.2.zip).
+- [Download 1.2 (.zip, 2.8 MB)](https://github.com/MercuryUwU/quest-64-3ds/raw/main/downloads/Quest64-3DS-1.2.zip): `.cia` for FBI and `.3dsx` for the Homebrew Launcher. Also on the [Releases page](../../releases/latest).
+- [Download only the .cia (2.0 MB)](https://github.com/MercuryUwU/quest-64-3ds/raw/main/downloads/Quest64Recompiled3DS.cia): a direct link, so it also works with FBI's *Remote Install* (scan a QR code of this link).
 
 **No game is included.** You need your own Quest 64 (USA) ROM, dumped from your own cartridge. Please don't ask for ROMs or post them in issues.
 
